@@ -31,6 +31,8 @@
 #include <set>
 #include <thread>
 
+#include "Platform.h"
+
 #if GS_MAC
 #include <CoreFoundation/CoreFoundation.h>
 #include <objc/message.h>
@@ -91,7 +93,7 @@ namespace Bridge
     static std::unique_ptr<httplib::Server> gServer;
     static std::thread                  gServerThread;
     static std::string                  gToken;
-    static std::string                  gDiscoveryFile;
+    static std::filesystem::path        gDiscoveryFile;
     static bool                         gStarted = false;
 
     // ---- small helpers ----------------------------------------------------------------
@@ -171,7 +173,7 @@ namespace Bridge
     }
 
     // ---- settings (Plug-ins/Data/vw-mcp/settings.json) ----------------------------------
-    static std::filesystem::path SettingsPath() { return std::filesystem::path(DataFolder()) / "settings.json"; }
+    static std::filesystem::path SettingsPath() { return PathFromUtf8(DataFolder()) / "settings.json"; }
 
     static void LoadSettings()
     {
@@ -193,9 +195,6 @@ namespace Bridge
 
     // ---- main thread ------------------------------------------------------------------
 #if GS_MAC
-    static CFRunLoopTimerRef gPumpTimer = nullptr;
-    static CFRunLoopTimerRef gBusyTimer = nullptr;
-
     // [NSApp modalWindow] != nil, without Objective-C++.
     static bool IsModalWindowUp()
     {
@@ -222,6 +221,58 @@ namespace Bridge
         const char* utf8 = title ? ((MsgSendStr)objc_msgSend)(title, sel_registerName("UTF8String")) : nullptr;
         return utf8 ? std::string(utf8).substr(0, 120) : "";
     }
+#elif GS_WIN
+    static DWORD gMainThreadId = 0;     // the thread Start() ran on: Vectorworks' main (UI) thread
+
+    // Vectorworks' main frame: the largest visible top-level window of the main thread that has no owner.
+    // Palettes and dialogs are owned windows, so they never qualify.
+    static BOOL CALLBACK FindMainFrameProc(HWND h, LPARAM lp)
+    {
+        if (!::IsWindowVisible(h) || ::GetWindow(h, GW_OWNER)) return TRUE;
+        RECT r;
+        if (!::GetWindowRect(h, &r)) return TRUE;
+        auto* best = reinterpret_cast<std::pair<HWND, long long>*>(lp);
+        long long area = (long long)(r.right - r.left) * (long long)(r.bottom - r.top);
+        if (area > best->second) *best = { h, area };
+        return TRUE;
+    }
+
+    static HWND MainFrame()
+    {
+        std::pair<HWND, long long> best { nullptr, 0 };
+        if (gMainThreadId) ::EnumThreadWindows(gMainThreadId, FindMainFrameProc, reinterpret_cast<LPARAM>(&best));
+        return best.first;
+    }
+
+    // A modal dialog disables its owner, so a disabled main frame means a modal dialog is up.
+    static bool IsModalWindowUp()
+    {
+        HWND main = MainFrame();
+        return main && !::IsWindowEnabled(main);
+    }
+
+    // The title of the window holding the main frame disabled, or "" when there isn't one.
+    static std::string ModalWindowTitle()
+    {
+        HWND main = MainFrame();
+        if (!main || ::IsWindowEnabled(main)) return "";
+        HWND popup = ::GetLastActivePopup(main);
+        if (!popup || popup == main) return "";
+        WCHAR buf[256] = {};
+        int n = ::GetWindowTextW(popup, buf, 255);
+        return n > 0 ? Utf8FromWide(buf, n).substr(0, 120) : "";
+    }
+
+    // Menu tracking and window move/size run their own message loops; on macOS the default-mode pump
+    // never fires in them (event-tracking mode), so on Windows a job must not start there either.
+    static bool InUiTrackingLoop()
+    {
+        GUITHREADINFO gti = {};
+        gti.cbSize = sizeof(gti);
+        if (!gMainThreadId || !::GetGUIThreadInfo(gMainThreadId, &gti)) return false;
+        return (gti.flags & (GUI_INMENUMODE | GUI_INMOVESIZE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)) != 0;
+    }
+#endif
 
     // Main thread. Samples the modal state; also runs inside a modal loop (common modes), which is how a
     // job that opened a dialog shows up as waiting on it (#35).
@@ -235,13 +286,8 @@ namespace Bridge
         gBusy = busy;
     }
 
-    static void BusyTimerCB(CFRunLoopTimerRef, void*)
-    {
-        SampleBusy();
-    }
-
     // Runs at most one queued job per pass, so VW stays responsive between jobs.
-    static void PumpTimerCB(CFRunLoopTimerRef, void*)
+    static void PumpOnce()
     {
         gDocOpen = gSDK->IsDocumentOpen();
         gSweep = SweepMode();
@@ -294,6 +340,13 @@ namespace Bridge
         if (it != gJobs.end()) Finish(id, it->second, std::move(result));
     }
 
+#if GS_MAC
+    static CFRunLoopTimerRef gPumpTimer = nullptr;
+    static CFRunLoopTimerRef gBusyTimer = nullptr;
+
+    static void BusyTimerCB(CFRunLoopTimerRef, void*) { SampleBusy(); }
+    static void PumpTimerCB(CFRunLoopTimerRef, void*) { PumpOnce(); }
+
     static CFRunLoopTimerRef AddTimer(double interval, CFRunLoopTimerCallBack cb, CFStringRef mode)
     {
         CFRunLoopTimerContext ctx = { 0, nullptr, nullptr, nullptr, nullptr };
@@ -310,6 +363,52 @@ namespace Bridge
         CFRelease(t);
         t = nullptr;
     }
+
+    static void StartMainThreadTimers()
+    {
+        // Default mode only for the pump (C2); common modes for the busy sampler (it never runs a job).
+        gPumpTimer = AddTimer(0.05, PumpTimerCB, kCFRunLoopDefaultMode);
+        gBusyTimer = AddTimer(0.25, BusyTimerCB, kCFRunLoopCommonModes);
+    }
+
+    static void StopMainThreadTimers()
+    {
+        RemoveTimer(gPumpTimer);
+        RemoveTimer(gBusyTimer);
+    }
+
+    static void WakeMainThread() { CFRunLoopWakeUp(CFRunLoopGetMain()); }
+#elif GS_WIN
+    // One thread timer does both jobs of the two macOS timers. WM_TIMER is dispatched by every message loop
+    // on the thread, modal dialogs and menu tracking included, unlike the macOS default-mode timer. So the
+    // callback always samples the modal state (#35), but runs a job only from a clean pass: no modal dialog,
+    // no menu or move/size loop, and not re-entered from a loop that a running job opened (C2).
+    static UINT_PTR gWinTimer = 0;
+    static bool     gInPump = false;
+
+    static VOID CALLBACK WinTimerProc(HWND, UINT, UINT_PTR, DWORD)
+    {
+        SampleBusy();
+        if (gInPump || gBusy || InUiTrackingLoop()) return;
+        gInPump = true;
+        PumpOnce();
+        gInPump = false;
+    }
+
+    static void StartMainThreadTimers()
+    {
+        gMainThreadId = ::GetCurrentThreadId();
+        gWinTimer = ::SetTimer(nullptr, 0, 50, WinTimerProc);
+        if (!gWinTimer) Log("bridge: SetTimer failed; jobs will not run");
+    }
+
+    static void StopMainThreadTimers()
+    {
+        if (gWinTimer) ::KillTimer(nullptr, gWinTimer);
+        gWinTimer = 0;
+    }
+
+    static void WakeMainThread() {}     // the 50 ms timer picks the job up
 #endif
 
     // ---- server thread ----------------------------------------------------------------
@@ -327,7 +426,7 @@ namespace Bridge
             { "sweepMode", gSweep.load() }, { "documentOpen", gDocOpen.load() },
             { "busy", gBusy ? nlohmann::json(BusyReason()) : nlohmann::json(nullptr) },
             { "runningJob", gRunningJob ? nlohmann::json(gRunningJob.load()) : nlohmann::json(nullptr) },
-            { "port", gPort.load() }, { "pid", (int)getpid() },
+            { "port", gPort.load() }, { "pid", ProcessId() },
             { "helpMenuItem", HelpMenuItemResult() },
             { "tableBuild", TableBuild() }, { "tableFunctions", TableFunctions() },
             { "paused", gPaused.load() }, { "saveFirst", gSaveFirst.load() },
@@ -408,9 +507,7 @@ namespace Bridge
             id = gNextJobId++;
             gJobs.emplace(id, std::move(j));
         }
-#if GS_MAC
-        CFRunLoopWakeUp(CFRunLoopGetMain());
-#endif
+        WakeMainThread();
         SendJson(res, { { "ok", true }, { "deferred", true }, { "jobId", id } });
     }
 
@@ -456,14 +553,16 @@ namespace Bridge
         const char* home = getenv("HOME");
         if (!home) return false;
         std::filesystem::path dir = std::filesystem::path(home) / "Library/Application Support/vw-mcp/instances";
-#else
-        std::filesystem::path dir;   // TODO(#9): %APPDATA%\vw-mcp\instances
-        return false;
+#elif GS_WIN
+        // %APPDATA% is readable only by this user, which keeps the token private (the macOS file gets 0600).
+        const WCHAR* appData = ::_wgetenv(L"APPDATA");
+        if (!appData || !*appData) return false;
+        std::filesystem::path dir = std::filesystem::path(appData) / "vw-mcp" / "instances";
 #endif
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
-        std::filesystem::path f = dir / (std::to_string(getpid()) + ".json");
-        nlohmann::json d = { { "pid", (int)getpid() }, { "port", port }, { "token", gToken },
+        std::filesystem::path f = dir / (std::to_string(ProcessId()) + ".json");
+        nlohmann::json d = { { "pid", ProcessId() }, { "port", port }, { "token", gToken },
                              { "vwBuild", VectorworksBuild() }, { "plugin", "vw-mcp" },
                              { "pluginVersion", kPluginVersion }, { "started", NowIso() } };
         {
@@ -474,7 +573,7 @@ namespace Bridge
 #if GS_MAC
         chmod(f.c_str(), 0600);   // the token lets a local process run Python in VW
 #endif
-        gDiscoveryFile = f.string();
+        gDiscoveryFile = f;
         return true;
     }
 
@@ -485,7 +584,12 @@ namespace Bridge
         // Exclusive bind: no SO_REUSEPORT (the default would let a second server share the port).
         svr.set_socket_options([](socket_t sock) {
             int yes = 1;
+#if GS_WIN
+            // On Windows SO_REUSEADDR would let a second socket take a port that is in use; this refuses that.
+            setsockopt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&yes), sizeof(yes));
+#else
             setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+#endif
         });
         svr.set_pre_routing_handler([](const httplib::Request& req, httplib::Response& res) {
             if (req.has_header("Origin"))
@@ -583,9 +687,7 @@ namespace Bridge
             j.internalName = n;
             int id = gNextJobId++;
             gJobs.emplace(id, std::move(j));
-#if GS_MAC
-            CFRunLoopWakeUp(CFRunLoopGetMain());
-#endif
+            WakeMainThread();
             return { { "ok", true }, { "ticket", id } };
         }
     }
@@ -609,11 +711,7 @@ namespace Bridge
         LoadSettings();
         gToken = RandomToken();
         gSweep = SweepMode();
-#if GS_MAC
-        // Default mode only for the pump (C2); common modes for the busy sampler (it never runs a job).
-        gPumpTimer = AddTimer(0.05, PumpTimerCB, kCFRunLoopDefaultMode);
-        gBusyTimer = AddTimer(0.25, BusyTimerCB, kCFRunLoopCommonModes);
-#endif
+        StartMainThreadTimers();
         gServer = std::make_unique<httplib::Server>();
         gServerThread = std::thread(ServerMain);
     }
@@ -625,10 +723,7 @@ namespace Bridge
         if (gServer) gServer->stop();
         if (gServerThread.joinable()) gServerThread.join();
         gServer.reset();
-#if GS_MAC
-        RemoveTimer(gPumpTimer);
-        RemoveTimer(gBusyTimer);
-#endif
+        StopMainThreadTimers();
         if (!gDiscoveryFile.empty())
         {
             std::error_code ec;

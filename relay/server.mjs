@@ -6,7 +6,8 @@
 //             --HTTP 127.0.0.1 + bearer token--> vw-mcp plug-in (headless, inside Vectorworks)
 //
 // The plug-in starts with Vectorworks and writes a discovery file per running instance:
-//   ~/Library/Application Support/vw-mcp/instances/<pid>.json  { pid, port, token, vwBuild, ... }
+//   macOS:   ~/Library/Application Support/vw-mcp/instances/<pid>.json  { pid, port, token, vwBuild, ... }
+//   Windows: %APPDATA%\vw-mcp\instances\<pid>.json
 // The relay reads it on every call, so restarting Vectorworks needs nothing here.
 // VW_MCP_INSTANCE=<pid> picks one instance when several Vectorworks versions run at once.
 //

@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  vw-mcp.vlb (Windows) for Vectorworks 2027. Build: docs/windows-build.md.
+
+  VW_SDK_DIR: the Windows Vectorworks SDK for that year, the folder holding SDKLib\ (with LibWin\).
+  Default: a VectorworksSDK\SDK2027 folder next to this repo's checkout. Override it with an environment
+  variable (MSBuild reads them), on the command line (msbuild /p:VW_SDK_DIR=...), or in
+  plugin\Local.props (gitignored): <Project><PropertyGroup><VW_SDK_DIR>D:\SDK2027</VW_SDK_DIR></PropertyGroup></Project>
+
+  Output: <repo>\build\2027\win\<Configuration>\vw-mcp.vlb + vw-mcp.vwr (+ vw-mcp.pdb). Install both the
+  .vlb and the .vwr.
+-->
+<Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ImportGroup Label="LocalSettings">
+    <Import Project="Local.props" Condition="exists('$(MSBuildThisFileDirectory)Local.props')" />
+  </ImportGroup>
+  <PropertyGroup>
+    <PreferredToolArchitecture>x64</PreferredToolArchitecture>
+    <VW_YEAR Condition="'$(VW_YEAR)'==''">2027</VW_YEAR>
+    <VW_SDK_DIR Condition="'$(VW_SDK_DIR)'==''">$(MSBuildThisFileDirectory)..\..\VectorworksSDK\SDK$(VW_YEAR)</VW_SDK_DIR>
+    <VwSdkLib>$(VW_SDK_DIR)\SDKLib</VwSdkLib>
+  </PropertyGroup>
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{6E1B7C52-9A1D-4C3B-8D2E-5F0A3B7C9D41}</ProjectGuid>
+    <RootNamespace>vwmcp</RootNamespace>
+    <ProjectName>vw-mcp</ProjectName>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <CharacterSet>Unicode</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <!-- The SDK's own plug-in settings (defines, runtime, C++20, wchar_t handling). The public SDK ships only
+       Release libraries, so both configurations use them, as on macOS (RELEASE_BLD everywhere). -->
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="$(VwSdkLib)\Include\OnlyWin\NNA_PluginBuild_RELEASE.props" />
+  </ImportGroup>
+  <PropertyGroup>
+    <TargetName>vw-mcp</TargetName>
+    <TargetExt>.vlb</TargetExt>
+    <OutDir>$(MSBuildThisFileDirectory)..\build\$(VW_YEAR)\win\$(Configuration)\</OutDir>
+    <IntDir>$(MSBuildThisFileDirectory)..\build\$(VW_YEAR)\win\obj\$(Configuration)\</IntDir>
+    <LinkIncremental>false</LinkIncremental>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)src;$(VwSdkLib)\Include;$(VwSdkLib)\Include\Kernel;$(VwSdkLib)\Include\OnlyWin;$(VwSdkLib)\Include\Interfaces;$(VwSdkLib)\Include\VWMM;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>NOMINMAX;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- Prefix.h is the precompiled header for every file, as on macOS (GCC_PREFIX_HEADER). -->
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>Prefix.h</PrecompiledHeaderFile>
+      <ForcedIncludeFiles>Prefix.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <!-- Sources are UTF-8; IsdkDispatch.inc is large; generated code converts integer widths freely
+           (the macOS build has ~1100 such warnings), so warnings don't stop the build. -->
+      <AdditionalOptions>/utf-8 /bigobj /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
+      <TreatWarningAsError>false</TreatWarningAsError>
+      <DisableSpecificWarnings>4244;4267;4996;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+    </ClCompile>
+    <ClCompile Condition="'$(Configuration)'=='Debug'">
+      <Optimization>Disabled</Optimization>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(VwSdkLib)\LibWin\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>VWSDK.lib;ws2_32.lib;version.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <ProgramDatabaseFile>$(OutDir)$(TargetName).pdb</ProgramDatabaseFile>
+    </Link>
+    <PostBuildEvent>
+      <!-- Packs plugin\vw-mcp.vwr (strings) into build\...\vw-mcp.vwr with the SDK's BuildVWR tool. Always
+           Release mode, as on macOS: Debug mode links back to the source tree. -->
+      <Command>set VWR_INPUT=$(MSBuildThisFileDirectory)vw-mcp.vwr
+set VWR_OUTPUT=$(OutDir)vw-mcp.vwr
+set VWR_MODE=Release
+set VWR_7ZCMD=$(VwSdkLib)\ToolsWin\BuildVWR\7z
+"$(VwSdkLib)\ToolsWin\BuildVWR\buildvwr.exe"</Command>
+      <Message>Creating vw-mcp.vwr</Message>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="win\Prefix.cpp">
+      <PrecompiledHeader>Create</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="src\ModuleMain.cpp" />
+    <ClCompile Include="src\bridge\Bridge.cpp" />
+    <ClCompile Include="src\bridge\HeadlessHost.cpp" />
+    <ClCompile Include="src\bridge\ScriptRunner.cpp" />
+    <ClCompile Include="src\nativeops\NativeOps.cpp" />
+    <ClCompile Include="src\palette\StatusPalette.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\Prefix.h" />
+    <ClInclude Include="src\Platform.h" />
+    <ClInclude Include="src\bridge\Bridge.h" />
+    <ClInclude Include="src\bridge\HeadlessHost.h" />
+    <ClInclude Include="src\bridge\ScriptRunner.h" />
+    <ClInclude Include="src\bridge\SdkScopes.h" />
+    <ClInclude Include="src\nativeops\NativeOps.h" />
+    <ClInclude Include="src\palette\StatusPalette.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
