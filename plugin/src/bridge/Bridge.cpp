@@ -45,7 +45,7 @@ namespace Bridge
 {
     using Clock = std::chrono::steady_clock;
 
-    static const char*  kPluginVersion   = "0.1.0";   // keep in step with relay/package.json (tools/release.sh sets both)
+    static const char*  kPluginVersion   = "0.2.0";   // keep in step with relay/package.json (tools/release.sh sets both)
     static const int    kPortFirst       = 47823;
     static const int    kPortLast        = 47830;
     static const double kBusyTimeoutSec  = 10.0;   // a job blocked this long by a dialog is refused (spec §3)
