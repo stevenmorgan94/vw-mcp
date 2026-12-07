@@ -5,7 +5,7 @@
   "display_name": "vw-mcp (MCP server for Vectorworks)",
   "version": "0.2.0",
   "description": "Lets Claude script Vectorworks through the vw-mcp plug-in. Every call is safety-checked.",
-  "long_description": "Requires the vw-mcp plug-in installed and enabled in Vectorworks 2027 (macOS). The plug-in starts with Vectorworks; this extension finds it automatically. Calls that crash, hang or open dialogs are refused before they run, and each job is one undo step. Beta: test on copies of your drawings.",
+  "long_description": "Requires the vw-mcp plug-in installed and enabled in Vectorworks 2027 (macOS; Windows build in testing). The plug-in starts with Vectorworks; this extension finds it automatically. Calls that crash, hang or open dialogs are refused before they run, and each job is one undo step. Beta: test on copies of your drawings.",
   "author": {
     "name": "Steven Morgan"
   },
@@ -50,7 +50,8 @@
   ],
   "compatibility": {
     "platforms": [
-      "darwin"
+      "darwin",
+      "win32"
     ],
     "runtimes": {
       "node": ">=20"

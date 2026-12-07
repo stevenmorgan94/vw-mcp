@@ -6,6 +6,7 @@
 #include "bridge/Bridge.h"
 #include "bridge/ScriptRunner.h"
 #include "bridge/HeadlessHost.h"
+#include "Platform.h"
 
 #include <filesystem>
 #include <fstream>
@@ -66,16 +67,32 @@ namespace VwMcp
         CFRelease(s);
         return ok;
     }
+#elif GS_WIN
+    static bool CopyToClipboard(const std::string& text)
+    {
+        int n = ::MultiByteToWideChar(CP_UTF8, 0, text.data(), (int)text.size(), nullptr, 0);
+        if (n < 0) return false;
+        HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, ((size_t)n + 1) * sizeof(WCHAR));
+        if (!mem) return false;
+        WCHAR* w = (WCHAR*)::GlobalLock(mem);
+        if (!w) { ::GlobalFree(mem); return false; }
+        if (n > 0) ::MultiByteToWideChar(CP_UTF8, 0, text.data(), (int)text.size(), w, n);
+        w[n] = 0;
+        ::GlobalUnlock(mem);
+        if (!::OpenClipboard(nullptr)) { ::GlobalFree(mem); return false; }
+        ::EmptyClipboard();
+        bool ok = ::SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+        ::CloseClipboard();
+        if (!ok) ::GlobalFree(mem);     // on success the clipboard owns it
+        return ok;
+    }
 #endif
 
     void CStatusJSProvider::OnCopy(const TXString&, const TXString&, const std::vector<nlohmann::json>& args, VectorWorks::UI::IJSFunctionCallbackContext* context)
     {
         bool ok = false;
-#if GS_MAC
         if (!args.empty() && args[0].is_string())
             ok = CopyToClipboard(args[0].get<std::string>());
-#endif
-        // TODO(#9): Windows clipboard.
         context->Resolve(nlohmann::json { { "ok", ok } });
     }
 
@@ -128,7 +145,7 @@ namespace VwMcp
     // enumerating bundle resources (that enumeration has escaped the bundle before) and needs no build tooling.
     TXString CExtStatusPalette::GetInitialURL()
     {
-        std::filesystem::path dir = std::filesystem::path(DataFolder()) / "palette";
+        std::filesystem::path dir = PathFromUtf8(DataFolder()) / "palette";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         std::filesystem::path f = dir / "index.html";
@@ -136,7 +153,13 @@ namespace VwMcp
             std::ofstream out(f, std::ios::trunc | std::ios::binary);
             out << kPaletteHtml;
         }
+#if GS_WIN
+        std::string url = PathToUtf8(f);                     // C:\Users\... -> file:///C:/Users/...
+        for (auto& c : url) if (c == '\\') c = '/';
+        return TXString(("file:///" + url).c_str());
+#else
         return TXString(("file://" + f.string()).c_str());
+#endif
     }
 
     // ---- menu -------------------------------------------------------------------------

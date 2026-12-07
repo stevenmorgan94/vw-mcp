@@ -92,6 +92,8 @@ A refused call returns an error with `{refused, function, class, reason, alterna
 
 ## Building from source (macOS)
 
+Windows: see [docs/windows-build.md](docs/windows-build.md) (in testing; not yet built on Windows).
+
 Needs Xcode and the Vectorworks SDK for the target year (from Vectorworks' developer program; not included).
 
 ```sh

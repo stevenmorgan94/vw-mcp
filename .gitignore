@@ -13,3 +13,8 @@ sweep/results/
 
 # macOS
 .DS_Store
+
+# Windows build (plugin/vw-mcp.vcxproj)
+plugin/Local.props
+*.vcxproj.user
+.vs/

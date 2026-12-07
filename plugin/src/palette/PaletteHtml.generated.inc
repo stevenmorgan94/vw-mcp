@@ -88,7 +88,7 @@ section { display: flex; flex-direction: column; gap: 8px }
 <script>
 'use strict';
 const CLIENTS = {
-  code: { name: 'Claude Code', how: 'Run this once in Terminal on this Mac. Needs Node.js 20+.', code: 'claude mcp add vw-mcp -- npx -y vw-mcp',
+  code: { name: 'Claude Code', how: 'Run this once in a terminal on this computer. Needs Node.js 20+.', code: 'claude mcp add vw-mcp -- npx -y vw-mcp',
     after: 'Then start a new Claude Code session.' },
   desktop: { name: 'Claude Desktop', how: 'Download vw-mcp.mcpb from the release page (address below) and double-click it. Claude Desktop installs it; no Node.js needed.',
     code: 'https://github.com/stevenmorgan94/vw-mcp/releases/latest',
@@ -243,7 +243,7 @@ function render() {
       <select id="client">${Object.entries(CLIENTS).map(([key, v]) => `<option value="${key}"${key === client ? ' selected' : ''}>${v.name}</option>`).join('')}</select>
       <p class="note">${esc(k.how)}</p>${copyBlock('snip', k.code)}
       <p class="note">${esc(k.after)}</p>
-      <p class="note"><strong>Use a chat or session running on this Mac.</strong> Cloud and web sessions (claude.ai in a browser, remote Code sessions) can’t reach Vectorworks.</p>
+      <p class="note"><strong>Use a chat or session running on this computer.</strong> Cloud and web sessions (claude.ai in a browser, remote Code sessions) can’t reach Vectorworks.</p>
       <span class="label">Tell your AI</span>
       <p class="note">Paste this into your AI’s instructions or the start of a chat.</p>${copyBlock('prompt', PROMPT)}`;
   } else if (tab === 'activity') {

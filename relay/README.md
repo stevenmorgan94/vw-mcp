@@ -1,6 +1,6 @@
 # vw-mcp
 
-MCP server for Vectorworks. It lets AI assistants (Claude, Cursor, VS Code and others) run Python inside Vectorworks 2027 on macOS through the **vw-mcp plug-in**, with every call safety-checked: calls that crash, hang or open dialogs are refused before they run, and each job is one undo step.
+MCP server for Vectorworks. It lets AI assistants (Claude, Cursor, VS Code and others) run Python inside Vectorworks 2027 on macOS (Windows build in testing) through the **vw-mcp plug-in**, with every call safety-checked: calls that crash, hang or open dialogs are refused before they run, and each job is one undo step.
 
 **Beta:** test on copies of your drawings.
 
