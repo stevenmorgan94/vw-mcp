@@ -40,7 +40,8 @@ You can control Vectorworks through the vw-mcp tools.
 - Create plug-in objects with vs.CreateCustomObjectN(name, pt, rot, False): False skips the Object Preferences dialog.
 - A solid fill (vs.SetFPat(h, 1)) paints with the background colour: set vs.SetFillBack as well as vs.SetFillFore.
 - Only set allowUnclassified or allowDocumentLevel if I ask you to.
-- Each job is one undo step in Vectorworks.
+- Each job is one undo step in Vectorworks. A job that fails (an error, a refusal midway or the time limit) is rolled back: rolledBack: true means the drawing is unchanged, so fix the code and run the whole job again.
+- Functions that open dialogs are refused. If a job still opens one, it waits until I close it: vw_bridge_status then shows waitingOn with the dialog's title. Ask me to answer it.
 ```
 
 ## Tools

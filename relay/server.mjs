@@ -36,6 +36,7 @@ const INSTANCES_DIR = process.env.VW_MCP_INSTANCES_DIR ||
     ? path.join(process.env.APPDATA || os.homedir(), 'vw-mcp', 'instances')
     : path.join(os.homedir(), 'Library', 'Application Support', 'vw-mcp', 'instances'));
 const MAX_WAIT_SEC = 20;   // long-poll slice; the plug-in caps it at 25
+const DIALOG_WAIT_MAX_SEC = 600;   // how long a job may wait for the user to answer a dialog it opened (#35)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const log = (...a) => console.error('[vw-mcp]', ...a);
@@ -137,23 +138,45 @@ const INSTRUCTIONS = `You can control Vectorworks through the vw-mcp tools.
 - Create plug-in objects with vs.CreateCustomObjectN(name, pt, rot, False): False skips the Object Preferences dialog.
 - A solid fill (vs.SetFPat(h, 1)) paints with the background colour: set vs.SetFillBack as well as vs.SetFillFore.
 - Only set allowUnclassified or allowDocumentLevel if the user asks.
-- Each job is one undo step in Vectorworks.`;
+- Each job is one undo step in Vectorworks. A job that fails (an error, a refusal midway or the time limit) is rolled back: rolledBack: true means the drawing is unchanged, so fix the code and run the whole job again.
+- Functions that open dialogs are refused. If a job still opens one, it waits until the user closes it: vw_bridge_status then shows waitingOn with the dialog's title. Ask the user to answer it.`;
 
 function buildMcpServer() {
   const mcp = new McpServer({ name: 'vw-mcp', version: RELAY_VERSION }, { instructions: INSTRUCTIONS });
 
   // Submit a job to the plug-in (it runs on a clean main-loop pass) and long-poll for its result.
-  async function runJob(params, timeoutSec) {
+  // `extra` is the tool call's context: progress notifications go to it while the job waits on a dialog.
+  async function runJob(params, timeoutSec, extra) {
     clientName = mcp.server.getClientVersion()?.name || clientName;
     const submit = await plugin('POST', '/jobs', params);
     if (!submit || submit.jobId == null) return submit;   // refused up front
     const jobId = submit.jobId;
-    const deadline = Date.now() + (timeoutSec + 25) * 1000;   // script budget + busy wait + slack
+    const started = Date.now();
+    let deadline = started + (timeoutSec + 25) * 1000;   // script budget + busy wait + slack
+    let progress = 0, waitingOn = null;
     for (;;) {
       const r = await plugin('GET', `/jobs/${jobId}?wait=${MAX_WAIT_SEC}`, null, (MAX_WAIT_SEC + 10) * 1000)
         .catch((e) => ({ pending: true, transient: e.message }));
       if (r && r.pending !== true) return r;
+      // A dialog this job opened: wait for the user instead of calling Vectorworks unresponsive (#35).
+      waitingOn = r?.waitingOn?.jobId === jobId ? r.waitingOn : null;
+      if (waitingOn) {
+        lastEvent = { at: new Date().toISOString(), kind: 'waitingOnDialog', jobId, title: waitingOn.title };
+        deadline = Math.max(deadline, Math.min(Date.now() + 30000, started + DIALOG_WAIT_MAX_SEC * 1000));
+        const token = extra?._meta?.progressToken;
+        if (token !== undefined) {
+          await extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token,
+            progress: ++progress, message: `Waiting for the user to close ${waitingOn.title ? `"${waitingOn.title}"` : 'a dialog'} in Vectorworks` } })
+            .catch(() => {});
+        }
+      }
       if (Date.now() > deadline) {
+        if (waitingOn) {
+          return { ok: false, waitingOnDialog: true, jobId, waitingOn,
+            error: `Job ${jobId} is still waiting for the user to close ${waitingOn.title ? `"${waitingOn.title}"` : 'a dialog'} ` +
+              `in Vectorworks (${waitingOn.seconds} s). It finishes when they do, but its result can't be returned here. ` +
+              'Ask the user to answer the dialog, then check the drawing or vw_bridge_status.' };
+        }
         lastEvent = { at: new Date().toISOString(), kind: 'unresponsive', jobId };
         return { ok: false, unresponsive: true, jobId,
           error: `Vectorworks is unresponsive: job ${jobId} did not finish within ${timeoutSec + 25} s. ` +
@@ -168,11 +191,13 @@ function buildMcpServer() {
       lastEvent = { at: new Date().toISOString(), kind: 'refusal', function: r.function, class: r.class, reason: r.reason };
       const body = { refused: true, function: r.function ?? null, class: r.class, reason: r.reason,
         alternative: r.alternative ?? null, partialChanges: !!r.partialChanges, advice: r.advice ?? null };
+      if (r.rolledBack != null) body.rolledBack = r.rolledBack;
+      if (r.warning) body.warning = r.warning;
       if (r.stdout) body.stdout = r.stdout;
       if (r.stderr) body.stderr = r.stderr;
       return { content: [{ type: 'text', text: JSON.stringify(body, null, 2) }], isError: true };
     }
-    if (r && (r.unresponsive || r.guard?.timeout)) {
+    if (r && (r.unresponsive || r.waitingOnDialog || r.guard?.timeout)) {
       if (r.guard?.timeout) lastEvent = { at: new Date().toISOString(), kind: 'timeout', seconds: r.guard.timeout.seconds };
       return { content: [{ type: 'text', text: JSON.stringify(r, null, 2) }], isError: true };
     }
@@ -186,7 +211,8 @@ function buildMcpServer() {
     'safety table built by testing each function: calls that crash, hang or open dialogs are refused ' +
     'before they run, handle arguments are checked for the right object type, and Begin*/End* calls ' +
     'must pair up. A refusal returns isError with {refused, function, class, reason, alternative, ' +
-    'partialChanges, advice}. Each job is one undo step and runs on a clean main-loop pass. Use ' +
+    'partialChanges, advice}. Each job is one undo step and runs on a clean main-loop pass; a job that fails is ' +
+    'rolled back (rolledBack in the result). Use ' +
     'vw_lookup_function to check a function first. Plug-in objects the job creates or changes are rebuilt ' +
     'automatically after it (vs.ResetObject inside the creating script does nothing); the result\'s autoReset counts them.',
     {
@@ -202,11 +228,12 @@ function buildMcpServer() {
       autoReset: z.boolean().optional()
         .describe('Rebuild the plug-in objects this job creates or changes once it finishes (default true).'),
     },
-    async ({ code, lang, allowDocumentLevel, allowUnclassified, timeoutSec, autoReset }) => {
+    { title: 'Run Python in Vectorworks', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    async ({ code, lang, allowDocumentLevel, allowUnclassified, timeoutSec, autoReset }, extra) => {
       const t = Math.min(Math.max(timeoutSec ?? 30, 1), 300);
       try {
         return toResult(await runJob({ code, lang: lang || 'python', allowDocumentLevel: !!allowDocumentLevel,
-          allowUnclassified: !!allowUnclassified, timeoutSec: t, autoReset: autoReset !== false }, t));
+          allowUnclassified: !!allowUnclassified, timeoutSec: t, autoReset: autoReset !== false }, t, extra));
       } catch (e) { return asError(e.message || String(e)); }
     },
   );
@@ -230,11 +257,12 @@ function buildMcpServer() {
       autoReset: z.boolean().optional()
         .describe('Rebuild the plug-in objects this job creates or changes once it finishes (default true).'),
     },
-    async ({ ops, allowUnclassified, allowDocumentLevel, autoReset }) => {
+    { title: 'Run native ops in Vectorworks', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    async ({ ops, allowUnclassified, allowDocumentLevel, autoReset }, extra) => {
       try {
         const code = typeof ops === 'string' ? ops : JSON.stringify(ops);
         return toResult(await runJob({ code, lang: 'ops', allowUnclassified: !!allowUnclassified,
-          allowDocumentLevel: !!allowDocumentLevel, autoReset: autoReset !== false }, 30));
+          allowDocumentLevel: !!allowDocumentLevel, autoReset: autoReset !== false }, 30, extra));
       } catch (e) { return asError(e.message || String(e)); }
     },
   );
@@ -244,6 +272,7 @@ function buildMcpServer() {
     'Look up a vs.* function in the safety table: its class (safe, crasher, hang, interactive, ' +
     'event-only, document-level or unclassified), the argument checks applied, its signature and any alternative. Read-only.',
     { name: z.string().describe('Function name, with or without "vs." (case-insensitive).') },
+    { title: 'Look up a vs function', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async ({ name }) => {
       let safetyTable, signatures;
       try { ({ table: safetyTable, signatures } = await loadSafety()); }
@@ -278,6 +307,7 @@ function buildMcpServer() {
     'a document is open or a dialog is blocking jobs, the safety table in use (with a warning when it was swept on a ' +
     'different build), and the last refusal or timeout. Call this first.',
     {},
+    { title: 'Vectorworks connection status', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async () => {
       clientName = mcp.server.getClientVersion()?.name || clientName;
       const inst = pickInstance();
@@ -292,6 +322,8 @@ function buildMcpServer() {
         engine: info?.engine ?? null,
         documentOpen: info?.documentOpen ?? null,
         busy: info?.busy ?? null,
+        waitingOn: info?.waitingOn ?? null,
+        runningJob: info?.runningJob ?? null,
         paused: info?.paused ?? null,
         sweepMode: info?.sweepMode ?? null,
         guardVersion: info?.guardVersion ?? null,

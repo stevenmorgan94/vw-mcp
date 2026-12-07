@@ -16,7 +16,7 @@ import sys
 import threading
 import types
 
-VERSION = 7
+VERSION = 8
 MARKER = '\x1eVWGUARD '
 REFUSE_CLASSES = ('crasher', 'hang', 'interactive', 'event-only')
 REASONS = {
@@ -200,8 +200,8 @@ class _Job:
             if info:
                 body = dict(info, partialChanges=job.calls > 0)
                 if job.calls > 0:
-                    body['advice'] = (body.get('advice', '') + ' Earlier calls in this job already ran; '
-                                      'Edit > Undo reverts the whole job in one step.').strip()
+                    body['advice'] = (body.get('advice', '') + ' Earlier calls in this job already ran; the bridge '
+                                      'rolls the job back (rolledBack in the result).').strip()
                 job.refusals.append(body)
                 raise Refused(body)
             if reroute == 'upper':
@@ -218,7 +218,7 @@ class _Job:
                                       % (name, ' / '.join(sorted(_ends[name]))),
                             'alternative': None, 'partialChanges': job.calls > 0,
                             'advice': 'Call %s() first.' % sorted(_ends[name])[0]
-                                      + (' Earlier calls in this job already ran; Edit > Undo reverts the whole job in one step.'
+                                      + (' Earlier calls in this job already ran; the bridge rolls the job back (rolledBack in the result).'
                                          if job.calls > 0 else '')}
                     job.refusals.append(body)
                     raise Refused(body)
@@ -347,7 +347,7 @@ def run(code, opts):
         pass                                  # reported below from job.refusals
     except ScriptTimeout:
         report['timeout'] = {'seconds': opts.get('timeoutSec'), 'partialChanges': job.calls > 0,
-                             'advice': 'The script was stopped. Edit > Undo reverts the whole job in one step.'}
+                             'advice': 'The script was stopped and the bridge rolls the job back (rolledBack in the result).'}
     finally:
         if timer:
             timer.cancel()

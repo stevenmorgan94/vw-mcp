@@ -37,10 +37,16 @@ namespace VwMcp
     // command, so no undo event is open for them: a mutating call would otherwise reach a null undo
     // event and crash. VW can also leave a stale event open while idle; adding to it merges jobs into
     // one unfinished event that VW may later roll back wholesale, so that event is committed first.
+    //
+    // A job that fails is rolled back (#33): SupportUndoAndRemove() at the start lets RollBack() undo the
+    // changes registered in THIS event and drop it from the undo table (the SDK samples' pattern), so the
+    // user's earlier undo steps are never touched. Changes a script made without registering them for
+    // undo can't be reverted this way.
     struct UndoEventScope
     {
         bool fOwnsEvent = false;
         bool fCommittedStale = false;
+        bool fRolledBack = false;
 
         explicit UndoEventScope(const TXString& name)
         {
@@ -51,10 +57,20 @@ namespace VwMcp
             }
             if (!gSDK->IsCurrentlyBuildingAnUndoEvent())
             {
+                gSDK->SupportUndoAndRemove();
                 gSDK->SetUndoMethod(kUndoSwapObjects);
                 gSDK->NameUndoEvent(name);
                 fOwnsEvent = true;
             }
+        }
+        // Undo what this event registered and remove it. False when the scope doesn't own an event.
+        bool RollBack()
+        {
+            if (!fOwnsEvent) return false;
+            gSDK->UndoAndRemove();
+            fOwnsEvent = false;
+            fRolledBack = true;
+            return true;
         }
         ~UndoEventScope()
         {

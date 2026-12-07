@@ -81,6 +81,9 @@ namespace Bridge
     static std::set<std::string>        gSavedDocs;                 // main thread only
 
     static std::atomic<bool>            gBusy { false };
+    static std::string                  gBusyTitle;                 // the modal window's title (gMu)
+    static Clock::time_point            gBusySince;                 // when gBusy went up (gMu)
+    static std::atomic<int>             gRunningJob { 0 };          // the job on the main thread now, or 0
     static std::atomic<bool>            gDocOpen { false };
     static std::atomic<bool>            gSweep { false };
     static std::atomic<int>             gPort { 0 };
@@ -111,6 +114,22 @@ namespace Bridge
 
     static const char* BusyReason() { return "Vectorworks is busy (a dialog is open)"; }
 
+    // What a modal dialog is holding up (#35), or null. Caller holds gMu.
+    static nlohmann::json WaitingOn()
+    {
+        if (!gBusy) return nullptr;
+        const int running = gRunningJob;
+        nlohmann::json w = { { "kind", "dialog" },
+                             { "title", gBusyTitle.empty() ? nlohmann::json(nullptr) : nlohmann::json(gBusyTitle) },
+                             { "seconds", (int)std::chrono::duration<double>(Clock::now() - gBusySince).count() },
+                             { "jobId", running ? nlohmann::json(running) : nlohmann::json(nullptr) } };
+        w["advice"] = running
+            ? "Job " + std::to_string(running) + " opened this dialog and waits until the user closes it. Ask the user to "
+              "answer it in Vectorworks; no other job runs meanwhile."
+            : std::string("A dialog is open in Vectorworks. Queued jobs wait for it, and are refused after 10 s.");
+        return w;
+    }
+
     static double AgeSec(const Job& j) { return std::chrono::duration<double>(Clock::now() - j.submitted).count(); }
 
     // Caller holds gMu.
@@ -128,6 +147,7 @@ namespace Bridge
         if (r.contains("guard") && r["guard"].contains("calls")) a["calls"] = r["guard"]["calls"];
         if (r.contains("guard") && r["guard"].contains("timeout")) a["timeout"] = true;
         if (r.contains("autoReset")) a["autoReset"] = r["autoReset"];
+        if (r.value("rolledBack", false)) a["rolledBack"] = true;
         if (r.contains("savedFirst")) a["savedFirst"] = r["savedFirst"];
         std::string err = r.value("error", "");
         if (!err.empty()) a["error"] = err.substr(0, 200);
@@ -188,9 +208,36 @@ namespace Bridge
         return ((MsgSendId)objc_msgSend)(app, sel_registerName("modalWindow")) != nullptr;
     }
 
+    // [[NSApp modalWindow] title], or "" when no modal window is up.
+    static std::string ModalWindowTitle()
+    {
+        using MsgSendClass = id (*)(Class, SEL);
+        using MsgSendId = id (*)(id, SEL);
+        using MsgSendStr = const char* (*)(id, SEL);
+        Class appClass = objc_getClass("NSApplication");
+        if (!appClass) return "";
+        id app = ((MsgSendClass)objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+        id win = app ? ((MsgSendId)objc_msgSend)(app, sel_registerName("modalWindow")) : nullptr;
+        id title = win ? ((MsgSendId)objc_msgSend)(win, sel_registerName("title")) : nullptr;
+        const char* utf8 = title ? ((MsgSendStr)objc_msgSend)(title, sel_registerName("UTF8String")) : nullptr;
+        return utf8 ? std::string(utf8).substr(0, 120) : "";
+    }
+
+    // Main thread. Samples the modal state; also runs inside a modal loop (common modes), which is how a
+    // job that opened a dialog shows up as waiting on it (#35).
+    static void SampleBusy()
+    {
+        const bool busy = IsModalWindowUp();
+        std::string title = busy ? ModalWindowTitle() : "";
+        std::lock_guard<std::mutex> lk(gMu);
+        if (busy && !gBusy) gBusySince = Clock::now();
+        gBusyTitle = std::move(title);
+        gBusy = busy;
+    }
+
     static void BusyTimerCB(CFRunLoopTimerRef, void*)
     {
-        gBusy = IsModalWindowUp();
+        SampleBusy();
     }
 
     // Runs at most one queued job per pass, so VW stays responsive between jobs.
@@ -198,7 +245,7 @@ namespace Bridge
     {
         gDocOpen = gSDK->IsDocumentOpen();
         gSweep = SweepMode();
-        gBusy = IsModalWindowUp();
+        SampleBusy();
 
         int id = 0;
         JobRequest req;
@@ -225,6 +272,7 @@ namespace Bridge
         if (!id) return;
 
         nlohmann::json result, savedFirst;
+        gRunningJob = internal.empty() ? id : 0;
         try
         {
             if (internal == "saveScript")
@@ -239,6 +287,7 @@ namespace Bridge
         }
         catch (const std::exception& e) { result = { { "ok", false }, { "error", std::string("bridge exception: ") + e.what() } }; }
         catch (...) { result = { { "ok", false }, { "error", "bridge exception" } }; }
+        gRunningJob = 0;
 
         std::lock_guard<std::mutex> lk(gMu);
         auto it = gJobs.find(id);
@@ -277,12 +326,14 @@ namespace Bridge
             { "vwBuild", VectorworksBuild() }, { "engine", "ctx" }, { "guardVersion", kGuardVersion },
             { "sweepMode", gSweep.load() }, { "documentOpen", gDocOpen.load() },
             { "busy", gBusy ? nlohmann::json(BusyReason()) : nlohmann::json(nullptr) },
+            { "runningJob", gRunningJob ? nlohmann::json(gRunningJob.load()) : nlohmann::json(nullptr) },
             { "port", gPort.load() }, { "pid", (int)getpid() },
             { "helpMenuItem", HelpMenuItemResult() },
             { "tableBuild", TableBuild() }, { "tableFunctions", TableFunctions() },
             { "paused", gPaused.load() }, { "saveFirst", gSaveFirst.load() },
         };
         std::lock_guard<std::mutex> lk(gMu);
+        s["waitingOn"] = WaitingOn();
         nlohmann::json clients = nlohmann::json::array();
         for (auto& [name, seen] : gClients) clients.push_back({ { "name", name }, { "lastSeen", seen } });
         s["clients"] = clients;
@@ -391,7 +442,7 @@ namespace Bridge
             if (Clock::now() >= deadline)
             {
                 nlohmann::json r = { { "ok", true }, { "jobId", id }, { "pending", true } };
-                if (gBusy) r["waiting"] = BusyReason();
+                if (gBusy) { r["waiting"] = BusyReason(); r["waitingOn"] = WaitingOn(); }
                 lk.unlock();
                 return SendJson(res, r);
             }

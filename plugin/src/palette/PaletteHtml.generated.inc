@@ -106,7 +106,8 @@ const PROMPT = `You can control Vectorworks through the vw-mcp tools.
 - Create plug-in objects with vs.CreateCustomObjectN(name, pt, rot, False): False skips the Object Preferences dialog.
 - A solid fill (vs.SetFPat(h, 1)) paints with the background colour: set vs.SetFillBack as well as vs.SetFillFore.
 - Only set allowUnclassified or allowDocumentLevel if I ask you to.
-- Each job is one undo step in Vectorworks.`;
+- Each job is one undo step in Vectorworks. A job that fails (an error, a refusal midway or the time limit) is rolled back: rolledBack: true means the drawing is unchanged, so fix the code and run the whole job again.
+- Functions that open dialogs are refused. If a job still opens one, it waits until I close it: vw_bridge_status then shows waitingOn with the dialog's title. Ask me to answer it.`;
 
 const inVW = typeof vwmcp !== 'undefined';
 const SAMPLE = { ok: true, paused: false, saveFirst: false, scriptPalette: 'vw-mcp Scripts',
@@ -138,7 +139,8 @@ function summary(s) {
   if (!s) return { level: 'bad', head: 'No status', sub: err || 'The plug-in did not answer.' };
   if (!s.port) return { level: 'bad', head: 'Bridge not running', sub: 'Ports 47823–47830 are all in use. Quit the app using them, then restart Vectorworks.' };
   if (s.paused) return { level: 'warn', head: 'Paused: AI jobs are off', sub: 'Every new job is refused. Turn AI jobs back on in the Utility tab.' };
-  if (s.busy) return { level: 'warn', head: 'Paused: a dialog is open', sub: 'Jobs wait 10 s, then are refused. Close the dialog to continue.' };
+  if (s.waitingOn?.jobId) return { level: 'warn', head: `Job ${s.waitingOn.jobId} is waiting for you`, sub: `It opened ${s.waitingOn.title ? '“' + s.waitingOn.title + '”' : 'a dialog'}. Answer it to let the job finish.` };
+  if (s.busy) return { level: 'warn', head: `Paused: ${s.waitingOn?.title ? '“' + s.waitingOn.title + '” is open' : 'a dialog is open'}`, sub: 'Jobs wait 10 s, then are refused. Close the dialog to continue.' };
   if (!s.documentOpen) return { level: 'warn', head: 'Open a drawing', sub: 'Scripts are refused until a drawing is open.' };
   if (s.tableBuild && s.vwBuild && s.tableBuild !== s.vwBuild) return { level: 'warn', head: 'Connected, new Vectorworks build', sub: `The safety table was tested on ${s.tableBuild}. It still applies, but re-test when you can.` };
   if (s.sweepMode) return { level: 'warn', head: 'Sweep mode: safety checks off', sub: 'The SWEEP_MODE marker is present. Remove it before normal use.' };
@@ -181,7 +183,7 @@ function diagnostics() {
     `AI apps: ${(s.clients || []).map((c) => c.name + ' (' + c.lastSeen + ')').join(', ') || 'none'}`,
     `Browser: ${navigator.userAgent}`, '', 'Recent jobs (newest first):'];
   for (const a of (s.activity || []).slice(0, 15))
-    L.push(`  ${a.at} #${a.jobId} ${a.lang} ${a.ok ? 'ok' : 'FAILED'} ${a.ms} ms${a.calls != null ? ' calls=' + a.calls : ''}${a.autoReset ? ' autoReset=' + a.autoReset : ''}` +
+    L.push(`  ${a.at} #${a.jobId} ${a.lang} ${a.ok ? 'ok' : 'FAILED'} ${a.ms} ms${a.calls != null ? ' calls=' + a.calls : ''}${a.autoReset ? ' autoReset=' + a.autoReset : ''}${a.rolledBack ? ' rolledBack' : ''}` +
       `${a.refused ? ' refused ' + (a.function || '') + ' [' + a.class + ']' : ''}${a.timeout ? ' timeout' : ''}${a.error ? ' error: ' + a.error : ''}${a.client ? ' (' + a.client + ')' : ''}`);
   return L.join('\n');
 }
@@ -252,6 +254,7 @@ function render() {
       else if (x.timeout) what = `<span class="t-warn">stopped at the time limit</span>`;
       else if (!x.ok) what = `<span class="t-warn">${esc(x.lang === 'ops' ? 'native ops' : 'script')} error: ${esc((x.error || '').slice(0, 120))}</span>`;
       else what = `${x.lang === 'ops' ? 'native ops' : 'script'} ran${x.calls != null ? ' · ' + x.calls + (x.calls === 1 ? ' vs call' : ' vs calls') : ''}${x.autoReset ? ' · ' + x.autoReset + ' reset' : ''} · ${x.ms} ms`;
+      if (x.rolledBack) what += ` <span class="pill">rolled back</span>`;
       if (x.savedFirst?.saved) what += ` <span class="pill">saved ${esc(x.savedFirst.file)} first</span>`;
       else if (x.savedFirst?.error) what += ` <span class="t-bad">· save first failed: ${esc(x.savedFirst.error)}</span>`;
       const open = openJob === x.jobId;

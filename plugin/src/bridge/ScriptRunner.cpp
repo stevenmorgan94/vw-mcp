@@ -20,7 +20,7 @@
 
 namespace VwMcp
 {
-    const int kGuardVersion = 7;
+    const int kGuardVersion = 8;
 
     static std::string gDataFolder;
     static std::string gVwBuild;
@@ -192,6 +192,25 @@ namespace VwMcp
         return std::atoi(out.c_str());
     }
 
+    // Record the rollback (#33) in a job result. A failed job that couldn't be rolled back says so.
+    static void MarkRollback(nlohmann::json& result, bool failed, bool rolledBack)
+    {
+        result["rolledBack"] = rolledBack;
+        if (!failed) return;
+        if (rolledBack)
+        {
+            result["partialChanges"] = false;
+            if (result.contains("guard") && result["guard"].is_object() && result["guard"].contains("timeout"))
+                result["guard"]["timeout"]["partialChanges"] = false;
+            result.erase("autoReset");
+            result["rollbackNote"] = "The job failed, so everything it registered for undo was reverted: the drawing is "
+                                     "as it was before the job. Fix the code and run the whole job again.";
+        }
+        else
+            result["warning"] = "The job failed and could not be rolled back (no undo event of its own). "
+                                "Earlier changes in it may remain; Edit > Undo reverts them.";
+    }
+
     static nlohmann::json RunPython(const JobRequest& job)
     {
         using namespace VectorWorks::Scripting;
@@ -208,6 +227,7 @@ namespace VwMcp
         TXString pyText((guarded ? BuildGuardedPython(job.code, job.opts) : job.code).c_str());
         VCOMError err;
         nlohmann::json autoReset;     // null: nothing to reset
+        bool failed = false, rolledBack = false;
         {
             ScriptDialogGuard guard;
             UndoEventScope undoScope("MCP Script");
@@ -216,12 +236,15 @@ namespace VwMcp
             err = pyEngine->ScriptContext_Begin(pyText, &logger);
             if (err == kVCOMError_NoError)
                 err = pyEngine->ScriptContext_RunEx(&logger);
-            if (guarded && job.opts.value("autoReset", true))
-            {
-                nlohmann::json rep = PeekGuardReport(std::string(logger.fOutput.operator const char*()));
-                if (rep.is_object() && rep.contains("touchedPio") && rep["touchedPio"].is_array() && !rep["touchedPio"].empty())
-                    autoReset = ResetTouchedPio(pyEngine, rep["touchedPio"]);
-            }
+            nlohmann::json rep = guarded ? PeekGuardReport(std::string(logger.fOutput.operator const char*())) : nlohmann::json();
+            // A job that raised, was refused midway or ran out of time leaves nothing behind (#33).
+            failed = err != kVCOMError_NoError || !logger.fErrors.IsEmpty() ||
+                     (rep.is_object() && (rep.contains("refusal") || rep.contains("timeout")));
+            if (failed)
+                rolledBack = undoScope.RollBack();
+            else if (guarded && job.opts.value("autoReset", true) &&
+                     rep.is_object() && rep.contains("touchedPio") && rep["touchedPio"].is_array() && !rep["touchedPio"].empty())
+                autoReset = ResetTouchedPio(pyEngine, rep["touchedPio"]);
         }
         result["ok"] = (err == kVCOMError_NoError) && logger.fErrors.IsEmpty();
         result["vcomError"] = (int)err;
@@ -232,6 +255,7 @@ namespace VwMcp
         result["guarded"] = guarded;
         if (guarded)
             ApplyGuardReport(result);
+        MarkRollback(result, failed, rolledBack);
         if (!autoReset.is_null() && autoReset != 0)
             result["autoReset"] = autoReset;
         if (result.contains("guard") && result["guard"].is_object() && result["guard"].contains("touchedPioSkipped"))
@@ -320,7 +344,10 @@ namespace VwMcp
         {
             ScriptDialogGuard guard;
             UndoEventScope undoScope("MCP Native Ops");
-            return RunNativeOps(job.code, job.opts);
+            nlohmann::json r = RunNativeOps(job.code, job.opts);
+            const bool failed = !r.value("ok", false);
+            MarkRollback(r, failed, failed && undoScope.RollBack());
+            return r;
         }
         if (job.lang != "python")
             return Refusal("language", "Only Python is supported (lang: \"" + job.lang + "\"): the safety layer can't see inside VectorScript.");
