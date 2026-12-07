@@ -211,7 +211,7 @@ nlohmann::json RunNativeOps( const std::string& opsJson, const nlohmann::json& o
 				{
 					refusal["partialChanges"] = !created.empty();
 					if ( !created.empty() )
-						refusal["advice"] = ( refusal.value( "advice", std::string() ) + " Earlier ops in this list already ran; Edit > Undo reverts the whole job in one step." );
+						refusal["advice"] = ( refusal.value( "advice", std::string() ) + " Earlier ops in this list already ran; the bridge rolls the job back (rolledBack in the result)." );
 					refusal["created"] = created;
 					ApplyAutoReset( refusal, opts );
 					return refusal;
