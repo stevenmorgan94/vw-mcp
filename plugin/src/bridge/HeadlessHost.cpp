@@ -4,6 +4,7 @@
 
 #include "HeadlessHost.h"
 #include "Bridge.h"
+#include "ScriptRunner.h"
 #include "palette/StatusPalette.h"
 
 #if GS_MAC
@@ -38,15 +39,23 @@ namespace VwMcp
 
     void CHeadlessHost::Init(IObjUpdateSupportContext* context)
     {
-        // Runs at Vectorworks launch, on the main thread, before any document exists. Only starts the
-        // bridge (a background server thread plus main-loop timers); no document access, no Python.
-        Log("IObjUpdateSupport::Init: starting the bridge");
+        // Runs at Vectorworks launch, on the main thread, before any document exists. The bridge stays
+        // off: the user turns it on from the status palette (Help > vw-mcp Status..., Start), so nothing
+        // listens and no discovery file exists until they do. The one exception is the unattended sweep:
+        // the SWEEP_MODE marker (a developer-only file in the data folder) starts it here.
+        Bridge::Init();
         if (context)
         {
             context->AcceptNotification(kNotifyBeforeApplicationQuit);
             context->AcceptNotification(kNotifyApplicationShutdown);
         }
-        Bridge::Start();
+        if (SweepMode())
+        {
+            Log("IObjUpdateSupport::Init: SWEEP_MODE marker present, starting the bridge");
+            Bridge::Start();
+        }
+        else
+            Log("IObjUpdateSupport::Init: bridge off until the user starts it in the status palette");
     }
 
     void CHeadlessHost::OnNotification(IObjUpdateSupportContext* context)

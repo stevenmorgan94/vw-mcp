@@ -94,7 +94,7 @@ namespace Bridge
     static std::thread                  gServerThread;
     static std::string                  gToken;
     static std::filesystem::path        gDiscoveryFile;
-    static bool                         gStarted = false;
+    static std::atomic<bool>            gStarted { false };         // the user turned the bridge on (palette)
 
     // ---- small helpers ----------------------------------------------------------------
     static std::string NowIso()
@@ -426,7 +426,7 @@ namespace Bridge
             { "sweepMode", gSweep.load() }, { "documentOpen", gDocOpen.load() },
             { "busy", gBusy ? nlohmann::json(BusyReason()) : nlohmann::json(nullptr) },
             { "runningJob", gRunningJob ? nlohmann::json(gRunningJob.load()) : nlohmann::json(nullptr) },
-            { "port", gPort.load() }, { "pid", ProcessId() },
+            { "running", gStarted.load() }, { "port", gPort.load() }, { "pid", ProcessId() },
             { "helpMenuItem", HelpMenuItemResult() },
             { "tableBuild", TableBuild() }, { "tableFunctions", TableFunctions() },
             { "paused", gPaused.load() }, { "saveFirst", gSaveFirst.load() },
@@ -484,6 +484,9 @@ namespace Bridge
         if (a.is_discarded() || !a.is_object() || !a.contains("code") || !a["code"].is_string())
             return SendJson(res, { { "ok", false }, { "error", "Expected { code: string, lang?: 'python'|'ops', ... }" } }, 400);
 
+        if (!gStarted)
+            return SendJson(res, Refusal("stopped", "vw-mcp is turned off in Vectorworks.",
+                                         "Tell the user: only they can turn it back on (Help > vw-mcp Status..., Start)."));
         if (gPaused)
             return SendJson(res, Refusal("paused", "AI jobs are paused in Vectorworks (vw-mcp palette, Utility tab).",
                                          "Tell the user and wait: only they can turn AI jobs back on. Don't retry until they do."));
@@ -577,7 +580,7 @@ namespace Bridge
         return true;
     }
 
-    static void ServerMain()
+    static void SetUpRoutes()
     {
         httplib::Server& svr = *gServer;
         svr.new_task_queue = [] { return new httplib::ThreadPool(4); };
@@ -620,24 +623,26 @@ namespace Bridge
             res.set_content(kVsSignatures, "application/json");
         });
         svr.Get(R"(/jobs/(\d+))", HandlePoll);
+    }
 
+    // Main thread. Makes gServer and binds the first free port in kPortFirst..kPortLast; 0 when none is free.
+    // A failed bind_to_port decommissions an httplib::Server for good, so each port gets a fresh server.
+    static int BindPort()
+    {
         for (int p = kPortFirst; p <= kPortLast; ++p)
         {
-            if (svr.bind_to_port("127.0.0.1", p))
-            {
-                gPort = p;
-                break;
-            }
+            gServer = std::make_unique<httplib::Server>();
+            SetUpRoutes();
+            if (gServer->bind_to_port("127.0.0.1", p))
+                return p;
         }
-        if (!gPort)
-        {
-            Log("bridge: no free port in 47823-47830; not listening");
-            return;
-        }
-        if (!WriteDiscoveryFile(gPort))
-            Log("bridge: could not write the discovery file");
-        Log(("bridge: listening on 127.0.0.1:" + std::to_string(gPort.load())).c_str());
-        svr.listen_after_bind();
+        gServer.reset();
+        return 0;
+    }
+
+    static void ServerMain()
+    {
+        gServer->listen_after_bind();
     }
 
     // ---- palette Utility tab (#27) --------------------------------------------------------
@@ -703,31 +708,70 @@ namespace Bridge
         return r;
     }
 
-    void Start()
+    void Init()
     {
-        if (gStarted) return;
-        gStarted = true;
-        InitHostInfo();
+        InitHostInfo();     // the data folder, VW build and safety table: the palette needs these even while off
         LoadSettings();
+        gSweep = SweepMode();
+    }
+
+    // Main thread. The bridge is off at launch: the user turns it on from the status palette (or the
+    // SWEEP_MODE marker starts it, for the unattended sweep). Start and Stop can be called any number of times.
+    nlohmann::json Start()
+    {
+        if (gStarted) return { { "ok", true }, { "port", gPort.load() } };
         gToken = RandomToken();
         gSweep = SweepMode();
+        const int port = BindPort();
+        if (!port)
+        {
+            gPort = 0;
+            Log("bridge: no free port in 47823-47830; not listening");
+            return { { "ok", false }, { "error", "Ports 47823–47830 are all in use. Quit the app using them, then try again." } };
+        }
+        gPort = port;
         StartMainThreadTimers();
-        gServer = std::make_unique<httplib::Server>();
+        gStarted = true;
         gServerThread = std::thread(ServerMain);
+        if (!WriteDiscoveryFile(port))
+            Log("bridge: could not write the discovery file");
+        Log(("bridge: listening on 127.0.0.1:" + std::to_string(port)).c_str());
+        return { { "ok", true }, { "port", port } };
     }
+
+    bool Running() { return gStarted; }
 
     void Stop()
     {
         if (!gStarted) return;
-        gStarted = false;
-        if (gServer) gServer->stop();
-        if (gServerThread.joinable()) gServerThread.join();
-        gServer.reset();
-        StopMainThreadTimers();
+        gStarted = false;           // new submits are refused from here on
+        // Remove the discovery file first so the relay stops picking this instance.
         if (!gDiscoveryFile.empty())
         {
             std::error_code ec;
             std::filesystem::remove(gDiscoveryFile, ec);
+            gDiscoveryFile.clear();
+        }
+        // Answer every job that hasn't run, so long-polls return and the server threads can finish.
+        {
+            std::lock_guard<std::mutex> lk(gMu);
+            for (auto& [id, j] : gJobs)
+                if (j.state == JobState::Queued)
+                    Finish(id, j, Refusal("stopped", "vw-mcp was turned off in Vectorworks before this job ran.",
+                                          "Tell the user: only they can turn it back on (Help > vw-mcp Status..., Start)."));
+            gClients.clear();
+            gCv.notify_all();
+        }
+        if (gServer) gServer->stop();
+        if (gServerThread.joinable()) gServerThread.join();
+        gServer.reset();
+        gPort = 0;
+        StopMainThreadTimers();
+        {
+            // Results nobody will collect now (the server is gone); internal ones the palette may still take.
+            std::lock_guard<std::mutex> lk(gMu);
+            for (auto it = gJobs.begin(); it != gJobs.end();)
+                it = (it->second.state == JobState::Done && it->second.internal.empty()) ? gJobs.erase(it) : std::next(it);
         }
         Log("bridge: stopped");
     }

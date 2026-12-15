@@ -11,6 +11,7 @@ static const char* kPaletteHtml = R"VWMCPHTML(<!doctype html>
   run time. Talks to C++ through the web-palette bridge object `vwmcp`:
     vwmcp.status()      -> the same JSON as GET /status
     vwmcp.copy(text)    -> puts text on the system clipboard
+    vwmcp.setRunning(on) -> start / stop the bridge ({ok, port} | {ok:false, error}); it is off at launch
     Utility tab (#27): vwmcp.code(jobId), setPaused(on), setSaveFirst(on),
     saveScript(jobId, name) -> {ticket}, saveResult(ticket) -> {pending} | {ok, error}
   Opened outside Vectorworks it shows sample data so the layout can be checked in a browser.
@@ -32,6 +33,8 @@ body { background: var(--bg); color: var(--fg); font: 12.5px/1.45 var(--sans); d
 .strip .state { display: flex; align-items: center; gap: 7px; font-weight: 600; min-width: 0 }
 .strip .who { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; display: inline-block }
+.s-off { background: var(--muted) }
+.banner.off { border-color: var(--line); background: var(--panel) }
 .s-ok { background: var(--ok) } .s-warn { background: var(--warn) } .s-bad { background: var(--bad) }
 .t-warn { color: var(--warn) } .t-bad { color: var(--bad) }
 .tabs { display: flex; gap: 2px; padding: 0 6px; background: var(--panel); border-bottom: 1px solid var(--line) }
@@ -110,15 +113,16 @@ const PROMPT = `You can control Vectorworks through the vw-mcp tools.
 - Functions that open dialogs are refused. If a job still opens one, it waits until I close it: vw_bridge_status then shows waitingOn with the dialog's title. Ask me to answer it.`;
 
 const inVW = typeof vwmcp !== 'undefined';
-const SAMPLE = { ok: true, paused: false, saveFirst: false, scriptPalette: 'vw-mcp Scripts',
+const SAMPLE = { ok: true, running: false, paused: false, saveFirst: false, scriptPalette: 'vw-mcp Scripts',
   scripts: [{ jobId: 1, at: new Date().toISOString(), client: 'claude-code', title: 'Insert 6 stage decks', preview: 'for i in range(6):', lines: 9 }], vwBuild: '32.0.0 (882075)', engine: 'ctx', guardVersion: 6, sweepMode: false, documentOpen: true, busy: null,
-  port: 47823, pid: 1234, pluginVersion: '0.1.0', tableBuild: '32.0.0 (882075)', tableFunctions: 2827,
+  port: 0, pid: 1234, pluginVersion: '0.1.0', tableBuild: '32.0.0 (882075)', tableFunctions: 2827,
   clients: [{ name: 'claude-code', lastSeen: new Date().toISOString() }],
   activity: [{ at: new Date().toISOString(), jobId: 2, client: 'claude-code', lang: 'python', ms: 120, ok: false, refused: true, function: 'AddVectorFillLayer', class: 'crasher', error: 'vs.AddVectorFillLayer crashes Vectorworks.' },
              { at: new Date().toISOString(), jobId: 1, client: 'claude-code', lang: 'python', ms: 80, ok: true, calls: 12, hasCode: true }] };
 const SAMPLE_CODE = '# Insert 6 stage decks\nimport vs\nfor i in range(6):\n    h = vs.CreateCustomObjectN("Stage Deck", (i * 1300, 0), 0, False)\n';
 // Outside Vectorworks: stand-ins so the page can be checked in a browser.
 const FAKE = { code: async (id) => ({ ok: true, jobId: id, lang: 'python', jobOk: true, code: SAMPLE_CODE }),
+  setRunning: async (on) => { SAMPLE.running = on; SAMPLE.port = on ? 47823 : 0; return { ok: true }; },
   setPaused: async (on) => { SAMPLE.paused = on; return { ok: true }; }, setSaveFirst: async (on) => { SAMPLE.saveFirst = on; return { ok: true }; },
   saveScript: async () => ({ ok: true, ticket: 99 }), saveResult: async () => ({ ok: true, palette: 'vw-mcp Scripts' }) };
 async function call(fn, ...args) {
@@ -131,13 +135,15 @@ const codes = {};            // jobId -> vwmcp.code() result
 let openJob = null;          // Activity: the job whose code is shown
 let saveFor = null, saveName = '', saveBusy = false, saveMsg = null;   // the save form (one at a time)
 let diagMsg = '';
+let runBusy = false, runErr = '';   // the Start / Stop button
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const ago = (iso) => { const s = Math.round((Date.now() - Date.parse(iso)) / 1000); return isNaN(s) ? '' : s < 60 ? s + ' s ago' : s < 3600 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago'; };
 const hhmm = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toTimeString().slice(0, 8); };
 
 function summary(s) {
   if (!s) return { level: 'bad', head: 'No status', sub: err || 'The plug-in did not answer.' };
-  if (!s.port) return { level: 'bad', head: 'Bridge not running', sub: 'Ports 47823–47830 are all in use. Quit the app using them, then restart Vectorworks.' };
+  if (!s.running) return { level: 'off', head: 'Off', sub: 'vw-mcp is off: no AI app can reach Vectorworks. Click Start to let your AI connect. It stays on until you stop it or quit Vectorworks.' };
+  if (!s.port) return { level: 'bad', head: 'Bridge not running', sub: 'Ports 47823–47830 are all in use. Quit the app using them, then click Start again.' };
   if (s.paused) return { level: 'warn', head: 'Paused: AI jobs are off', sub: 'Every new job is refused. Turn AI jobs back on in the Utility tab.' };
   if (s.waitingOn?.jobId) return { level: 'warn', head: `Job ${s.waitingOn.jobId} is waiting for you`, sub: `It opened ${s.waitingOn.title ? '“' + s.waitingOn.title + '”' : 'a dialog'}. Answer it to let the job finish.` };
   if (s.busy) return { level: 'warn', head: `Paused: ${s.waitingOn?.title ? '“' + s.waitingOn.title + '” is open' : 'a dialog is open'}`, sub: 'Jobs wait 10 s, then are refused. Close the dialog to continue.' };
@@ -178,7 +184,7 @@ function diagnostics() {
   const L = [`vw-mcp diagnostics ${new Date().toISOString()}`,
     `Plug-in ${s.pluginVersion} · guard ${s.guardVersion} · engine ${s.engine}`,
     `Vectorworks ${s.vwBuild} · safety table ${s.tableBuild} (${s.tableFunctions} functions)`,
-    `Bridge ${s.port ? '127.0.0.1:' + s.port : 'not listening'} · document ${s.documentOpen ? 'open' : 'none'} · busy ${s.busy ? 'yes' : 'no'} · queued ${s.queued ?? 0}`,
+    `Bridge ${s.port ? '127.0.0.1:' + s.port : s.running ? 'not listening' : 'off'} · document ${s.documentOpen ? 'open' : 'none'} · busy ${s.busy ? 'yes' : 'no'} · queued ${s.queued ?? 0}`,
     `Paused ${s.paused ? 'yes' : 'no'} · save first ${s.saveFirst ? 'yes' : 'no'} · sweep mode ${s.sweepMode ? 'yes' : 'no'} · help menu ${s.helpMenuItem}`,
     `AI apps: ${(s.clients || []).map((c) => c.name + ' (' + c.lastSeen + ')').join(', ') || 'none'}`,
     `Browser: ${navigator.userAgent}`, '', 'Recent jobs (newest first):'];
@@ -224,13 +230,16 @@ function render() {
   document.getElementById('sdot').className = 'dot s-' + sm.level;
   document.getElementById('shead').textContent = sm.head;
   const c = st?.clients || [];
-  document.getElementById('swho').textContent = c.length ? c.map((x) => x.name).join(', ') : 'no AI app yet';
+  document.getElementById('swho').textContent = st && !st.running ? '' : c.length ? c.map((x) => x.name).join(', ') : 'no AI app yet';
   document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
   let h = '';
   if (tab === 'status') {
     if (sm.level !== 'ok') h += `<div class="banner ${sm.level}"><span class="dot s-${sm.level}"></span><div><strong>${esc(sm.head)}.</strong> ${esc(sm.sub)}</div></div>`;
+    if (st) h += `<div class="row">${st.running
+        ? `<button class="btn" id="run" data-on="0"${runBusy ? ' disabled' : ''}>Stop</button><span class="note">Stops the connection: no AI app can reach Vectorworks until you start it again.</span>`
+        : `<button class="btn primary" id="run" data-on="1"${runBusy ? ' disabled' : ''}>Start</button>`}${runErr ? `<span class="msg bad">${esc(runErr)}</span>` : ''}</div>`;
     if (st) h += `<dl>
-      <dt>Bridge</dt><dd class="${st.port ? '' : 't-bad'}">${st.port ? '127.0.0.1:' + st.port : 'not listening'}</dd>
+      <dt>Bridge</dt><dd class="${st.port || !st.running ? '' : 't-bad'}">${st.port ? '127.0.0.1:' + st.port : st.running ? 'not listening' : 'off'}</dd>
       <dt>AI apps</dt><dd>${c.length ? c.map((x) => esc(x.name) + ' (' + ago(x.lastSeen) + ')').join('<br>') : 'none yet'}</dd>
       <dt>Document</dt><dd class="${st.documentOpen ? '' : 't-warn'}">${st.documentOpen ? 'open' : 'none'}</dd>
       <dt>Vectorworks</dt><dd class="${st.tableBuild && st.vwBuild !== st.tableBuild ? 't-warn' : ''}">${esc(st.vwBuild || 'unknown')}</dd>
@@ -243,6 +252,7 @@ function render() {
       <select id="client">${Object.entries(CLIENTS).map(([key, v]) => `<option value="${key}"${key === client ? ' selected' : ''}>${v.name}</option>`).join('')}</select>
       <p class="note">${esc(k.how)}</p>${copyBlock('snip', k.code)}
       <p class="note">${esc(k.after)}</p>
+      <p class="note"><strong>Then click Start on the Status tab.</strong> vw-mcp is off each time Vectorworks starts, so your AI can only reach Vectorworks after you start it.</p>
       <p class="note"><strong>Use a chat or session running on this computer.</strong> Cloud and web sessions (claude.ai in a browser, remote Code sessions) can’t reach Vectorworks.</p>
       <span class="label">Tell your AI</span>
       <p class="note">Paste this into your AI’s instructions or the start of a chat.</p>${copyBlock('prompt', PROMPT)}`;
@@ -309,6 +319,13 @@ document.addEventListener('click', async (e) => {
   if (go) { doSave(+go.dataset.saveGo); return; }
   if (e.target.closest('[data-save-cancel]')) { saveFor = null; saveMsg = null; render(); return; }
   if (e.target.closest('[data-close]')) { openJob = null; saveFor = null; render(); return; }
+  if (e.target.id === 'run') {
+    const on = e.target.dataset.on === '1';
+    runBusy = true; runErr = ''; render();
+    try { const r = await call('setRunning', on); if (r && r.ok === false) runErr = r.error || 'Could not start.'; }
+    catch (x) { runErr = String(x?.message || x); }
+    runBusy = false; await refresh(); render(); return;
+  }
   if (e.target.id === 'diag') {
     const text = diagnostics();
     try { if (inVW) await vwmcp.copy(text); else await navigator.clipboard.writeText(text); diagMsg = 'Copied'; }

@@ -26,6 +26,7 @@ namespace VwMcp
     ADD_WebPalette_FUNCTION("status", OnStatus)
     ADD_WebPalette_FUNCTION("copy", OnCopy)
     ADD_WebPalette_FUNCTION("code", OnCode)
+    ADD_WebPalette_FUNCTION("setRunning", OnSetRunning)
     ADD_WebPalette_FUNCTION("setPaused", OnSetPaused)
     ADD_WebPalette_FUNCTION("setSaveFirst", OnSetSaveFirst)
     ADD_WebPalette_FUNCTION("saveScript", OnSaveScript)
@@ -40,7 +41,7 @@ namespace VwMcp
         fWebFrame = context->GetWebFrame();
         context->AddFunctionPromiseSync("vwmcp.status");
         context->AddFunctionPromiseSync("vwmcp.copy");
-        for (const char* f : { "vwmcp.code", "vwmcp.setPaused", "vwmcp.setSaveFirst", "vwmcp.saveScript", "vwmcp.saveResult" })
+        for (const char* f : { "vwmcp.code", "vwmcp.setRunning", "vwmcp.setPaused", "vwmcp.setSaveFirst", "vwmcp.saveScript", "vwmcp.saveResult" })
             context->AddFunctionPromiseSync(f);
     }
 
@@ -102,6 +103,18 @@ namespace VwMcp
     void CStatusJSProvider::OnCode(const TXString&, const TXString&, const std::vector<nlohmann::json>& args, VectorWorks::UI::IJSFunctionCallbackContext* context)
     {
         context->Resolve(Bridge::JobCode(ArgInt(args, 0)));
+    }
+
+    // Start / Stop the bridge (the server is off until the user starts it here).
+    void CStatusJSProvider::OnSetRunning(const TXString&, const TXString&, const std::vector<nlohmann::json>& args, VectorWorks::UI::IJSFunctionCallbackContext* context)
+    {
+        if (ArgBool(args, 0))
+            context->Resolve(Bridge::Start());
+        else
+        {
+            Bridge::Stop();
+            context->Resolve(nlohmann::json { { "ok", true } });
+        }
     }
 
     void CStatusJSProvider::OnSetPaused(const TXString&, const TXString&, const std::vector<nlohmann::json>& args, VectorWorks::UI::IJSFunctionCallbackContext* context)

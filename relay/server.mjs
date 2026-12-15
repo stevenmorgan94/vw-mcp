@@ -5,7 +5,7 @@
 //   AI client --MCP (stdio, or Streamable HTTP with --http)--> THIS RELAY
 //             --HTTP 127.0.0.1 + bearer token--> vw-mcp plug-in (headless, inside Vectorworks)
 //
-// The plug-in starts with Vectorworks and writes a discovery file per running instance:
+// The plug-in writes a discovery file per running instance once the user starts it in its status palette:
 //   macOS:   ~/Library/Application Support/vw-mcp/instances/<pid>.json  { pid, port, token, vwBuild, ... }
 //   Windows: %APPDATA%\vw-mcp\instances\<pid>.json
 // The relay reads it on every call, so restarting Vectorworks needs nothing here.
@@ -72,8 +72,9 @@ let lastEvent = null;   // last refusal / timeout / unresponsive, for vw_bridge_
 // -----------------------------------------------------------------------------
 // Plug-in client: find the running Vectorworks instance and call its internal endpoints.
 // -----------------------------------------------------------------------------
-const NOT_RUNNING = 'Vectorworks with the vw-mcp plug-in is not running. Start Vectorworks ' +
-  '(the plug-in starts with it), then retry. Check the vw-mcp status palette if it still fails.';
+const NOT_RUNNING = 'vw-mcp is not running in Vectorworks. It is off until the user turns it on: ask them to ' +
+  'open Help › vw-mcp Status… in Vectorworks and click Start (start Vectorworks first if it is closed), then retry. ' +
+  "Don't retry before they say it's on.";
 
 function pidAlive(pid) { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } }
 
