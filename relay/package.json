@@ -40,6 +40,7 @@
     "README.md"
   ],
   "os": [
-    "darwin"
+    "darwin",
+    "win32"
   ]
 }

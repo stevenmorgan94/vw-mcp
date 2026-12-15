@@ -18,8 +18,12 @@ namespace VwMcp
 {
     namespace Bridge
     {
-        void Start();   // main thread, at launch (IObjUpdateSupport::Init)
-        void Stop();    // main thread, at application shutdown
+        void Init();    // main thread, at launch (IObjUpdateSupport::Init): host info and settings; no server
+        bool Running();
+        // Main thread. Off at launch: the user turns it on in the status palette. Start returns
+        // { ok, port } or { ok:false, error }; Stop refuses queued jobs, closes the port, removes the discovery file.
+        nlohmann::json Start();
+        void Stop();
         nlohmann::json StatusJson();   // the GET /status body; any thread
 
         // Palette Utility tab (#27); any thread. The save itself runs as an internal job on the pump.

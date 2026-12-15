@@ -16,7 +16,7 @@ MCP server for Vectorworks. It lets AI assistants (Claude, Cursor, VS Code and o
    `~/Library/Application Support/Vectorworks/2027/Plug-ins/`
    (in Finder: Go › Go to Folder…, paste the path). Then start Vectorworks, open **Tools › Plug-ins › Plug-in Manager… › Third-party Plug-ins**, turn on **vw-mcp**, and restart Vectorworks.
 4. **Connect your AI app** (see below).
-5. **Check:** in Vectorworks, **Help › vw-mcp Status…** opens the status palette. Its light turns green once your AI app has connected. The **Connect AI** tab has the same setup snippets as below, with copy buttons.
+5. **Start it:** in Vectorworks, **Help › vw-mcp Status…** opens the status palette. Click **Start**. vw-mcp is off every time Vectorworks starts: until you click Start, nothing listens and no AI app can reach Vectorworks. The light turns green once your AI app has connected. The **Connect AI** tab has the same setup snippets as below, with copy buttons.
 
 ### Connect your AI app
 
@@ -59,7 +59,7 @@ A refused call returns an error with `{refused, function, class, reason, alterna
 
 **Help › vw-mcp Status…** has four tabs:
 
-- **Status:** the bridge, connected AI apps, the open drawing and versions.
+- **Status:** **Start** / **Stop**, the bridge, connected AI apps, the open drawing and versions. vw-mcp is off at launch; Stop turns it off again (queued jobs are refused, the port is closed).
 - **Connect AI:** setup snippets and the house rules, with copy buttons.
 - **Activity:** the last 50 jobs. Click one to see the code it ran (the last 20 are kept in memory until Vectorworks quits).
 - **Utility:**
@@ -72,11 +72,11 @@ A refused call returns an error with `{refused, function, class, reason, alterna
 
 | Symptom | Fix |
 |---|---|
-| "Vectorworks with the vw-mcp plug-in is not running" | Start Vectorworks. If it's running, check the plug-in is in the Plug-ins folder and enabled (*Tools › Plug-ins › Plug-in Manager › Third-party Plug-ins*), then restart Vectorworks. |
+| "vw-mcp is not running in Vectorworks" | Open **Help › vw-mcp Status…** and click **Start** (it's off each time Vectorworks starts). If Vectorworks is closed, start it first. If there's no such menu item, check the plug-in is in the Plug-ins folder and enabled (*Tools › Plug-ins › Plug-in Manager › Third-party Plug-ins*), then restart Vectorworks. |
 | Your AI says it has no Vectorworks tools | It's a cloud or web session: use one running on this Mac. For Claude Desktop, quit it fully (⌘Q) and reopen after installing. |
 | The MCP server won't start in Cursor, VS Code or another app | The app can't find Node (common when Node is installed with nvm). Replace `"npx"` with the full path that `which npx` prints in Terminal. |
 | No **Help › vw-mcp Status…** item | The plug-in isn't loaded: same fix as above. |
-| Status says "Bridge not running" | Ports 47823–47830 are all in use. Quit whatever uses them and restart Vectorworks. |
+| Start says the ports are in use | Ports 47823–47830 are all in use. Quit whatever uses them and click **Start** again. |
 | "AI jobs are paused in Vectorworks" | Turn off **Pause AI** on the palette's Utility tab. |
 | "Vectorworks is busy (a dialog is open)" | Close the open dialog in Vectorworks, then retry. |
 | "No document is open" | Open or create a drawing. |
@@ -85,12 +85,14 @@ A refused call returns an error with `{refused, function, class, reason, alterna
 
 ## How it works
 
-1. **Plug-in** (`plugin/`): a headless `vw-mcp.vwlibrary`. It starts with Vectorworks, serves a local HTTP endpoint on `127.0.0.1` (token-protected, browsers refused), and runs each job on the main thread. **Help › vw-mcp Status…** shows its state.
+1. **Plug-in** (`plugin/`): a headless `vw-mcp.vwlibrary`. It loads with Vectorworks but stays off until you click **Start** in its status palette; then it serves a local HTTP endpoint on `127.0.0.1` (token-protected, browsers refused), and runs each job on the main thread. **Help › vw-mcp Status…** shows its state.
 2. **Relay** (`relay/`, `npx -y vw-mcp`): the MCP server your AI app launches. It finds the plug-in through a discovery file and forwards jobs.
 3. **Safety** (`safety/`): every `vs.*` call is checked in the engine against a table built by running each of ~2,800 functions against a throwaway document ([results](docs/sweep/README.md), [spec](docs/MCP_HARDENING_SPEC.md)).
 4. **Sweep** (`sweep/`): the harness that builds that table.
 
 ## Building from source (macOS)
+
+Windows: see [docs/windows-build.md](docs/windows-build.md) (in testing; not yet built on Windows).
 
 Needs Xcode and the Vectorworks SDK for the target year (from Vectorworks' developer program; not included).
 
